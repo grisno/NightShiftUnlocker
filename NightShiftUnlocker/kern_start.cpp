@@ -139,16 +139,20 @@ static bool findX8664SliceOffset(const char* fromPath, off_t& sliceOffset)
         return true;
     }
 
-    if (magic != FAT_MAGIC && magic != FAT_CIGAM)
+    // Lilu 1.2.0 UserPatcher::findSectionBounds() only follows the classic
+    // universal-binary path when the host sees FAT_CIGAM. Although MachInfo
+    // can parse FAT_MAGIC too, accepting it here would create a false
+    // end-to-end compatibility claim: the later user patcher would not find
+    // __TEXT,__text. Fail closed and mirror the actual Lilu 1.2.0 path.
+    if (magic != FAT_CIGAM)
     {
-        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: Unsupported Mach-O magic 0x%08X. Lilu 1.2.0 supports thin x86_64 and classic FAT for this plugin.\n",
+        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: Unsupported Mach-O magic 0x%08X. Lilu 1.2.0 user patching supports MH_MAGIC_64 and classic FAT_CIGAM for this plugin.\n",
               magic);
         delete [] headerBytes;
         return false;
     }
 
-    bool swapped = magic == FAT_CIGAM;
-    uint32_t numArchitectures = swapped ? OSSwapInt32(header->nfat_arch) : header->nfat_arch;
+    uint32_t numArchitectures = OSSwapInt32(header->nfat_arch);
     delete [] headerBytes;
 
     // A universal system binary is expected to contain only a few slices.
@@ -170,15 +174,12 @@ static bool findX8664SliceOffset(const char* fromPath, off_t& sliceOffset)
 
     for (uint32_t index = 0; index < numArchitectures; ++index)
     {
-        cpu_type_t cpu = swapped
-            ? static_cast<cpu_type_t>(OSSwapInt32(static_cast<uint32_t>(architectures[index].cputype)))
-            : architectures[index].cputype;
+        cpu_type_t cpu = static_cast<cpu_type_t>(
+            OSSwapInt32(static_cast<uint32_t>(architectures[index].cputype)));
 
         if (cpu == CPU_TYPE_X86_64)
         {
-            uint32_t rawOffset = swapped
-                ? OSSwapInt32(architectures[index].offset)
-                : architectures[index].offset;
+            uint32_t rawOffset = OSSwapInt32(architectures[index].offset);
 
             sliceOffset = static_cast<off_t>(rawOffset);
             found = true;
@@ -284,13 +285,14 @@ static bool resolveTextLocation(const char* fromPath,
         return false;
     }
 
-    // CoreBrightness has a small load-command table. Keep parsing bounded even
-    // if the on-disk image is malformed.
-    static const size_t MaxLoadCommandsSize = 1024 * 1024;
+    // MachInfo 1.2.0 reads at most HeaderSize (two 64-bit pages) when it
+    // resolves symbols. Mirror that same end-to-end ceiling here instead of
+    // claiming support for a load-command table that MachInfo cannot consume.
+    const size_t maxLoadCommandsSize = MachInfo::HeaderSize - sizeof(mach_header_64);
     size_t commandsSize = static_cast<size_t>(commandsSize32);
-    if (commandsSize > MaxLoadCommandsSize)
+    if (commandsSize > maxLoadCommandsSize)
     {
-        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Load-command table is unreasonably large.\n");
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Load-command table exceeds the Lilu 1.2.0 MachInfo header window.\n");
         return false;
     }
 
@@ -381,23 +383,76 @@ static bool resolveTextLocation(const char* fromPath,
                     }
 
                     uint64_t segmentFileEnd = 0;
-                    if (!safeAddU64(segment->fileoff, segment->filesize, segmentFileEnd))
-                    {
-                        malformed = true;
-                        break;
-                    }
-
+                    uint64_t segmentVmEnd = 0;
                     uint64_t sectionFileEnd = 0;
-                    if (!safeAddU64(static_cast<uint64_t>(section->offset), section->size, sectionFileEnd))
+                    uint64_t sectionVmEnd = 0;
+                    if (!safeAddU64(segment->fileoff, segment->filesize, segmentFileEnd) ||
+                        !safeAddU64(segment->vmaddr, segment->vmsize, segmentVmEnd) ||
+                        !safeAddU64(static_cast<uint64_t>(section->offset), section->size, sectionFileEnd) ||
+                        !safeAddU64(section->addr, section->size, sectionVmEnd))
                     {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Segment/section range overflow.\n");
                         malformed = true;
                         break;
                     }
 
                     if (static_cast<uint64_t>(section->offset) < segment->fileoff ||
-                        sectionFileEnd > segmentFileEnd)
+                        sectionFileEnd > segmentFileEnd ||
+                        section->addr < segment->vmaddr ||
+                        sectionVmEnd > segmentVmEnd)
                     {
-                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: __TEXT,__text is outside its file-backed segment.\n");
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: __TEXT,__text is outside its segment bounds.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    // A regular file-backed section must describe the same bytes in
+                    // VM space and file space. Lilu derives segOff from VM addresses
+                    // while this plugin reads the signature from section.offset, so
+                    // reject any image where those mappings disagree.
+                    uint64_t sectionVmDelta = section->addr - segment->vmaddr;
+                    uint64_t sectionFileDelta = static_cast<uint64_t>(section->offset) - segment->fileoff;
+                    if (sectionVmDelta != sectionFileDelta)
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Incoherent VM/file mapping for __TEXT,__text.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    // Lilu 1.2.0 snapshots an entire PAGE_SIZE page starting at
+                    // sectionptr + pageOff, not merely patch.size bytes. Validate the
+                    // exact VM page containing the symbol and require all 4 KiB to be
+                    // backed by the same __TEXT file segment before enabling a patch.
+                    uint64_t symbolVm = static_cast<uint64_t>(vmAddress);
+                    uint64_t pageVmStart = (symbolVm / LiluX8664PageSize) * LiluX8664PageSize;
+                    uint64_t pageVmEnd = 0;
+                    if (pageVmStart < segment->vmaddr ||
+                        !safeAddU64(pageVmStart, LiluX8664PageSize, pageVmEnd) ||
+                        pageVmEnd > segmentVmEnd)
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Lilu patch page is outside the __TEXT VM segment.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    uint64_t pageDeltaFromSegment = pageVmStart - segment->vmaddr;
+                    uint64_t pageFileStart = 0;
+                    uint64_t pageFileEnd = 0;
+                    if (!safeAddU64(segment->fileoff, pageDeltaFromSegment, pageFileStart) ||
+                        !safeAddU64(pageFileStart, LiluX8664PageSize, pageFileEnd) ||
+                        pageFileEnd > segmentFileEnd)
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Lilu patch page is not fully file-backed by __TEXT.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    uint64_t absolutePageStart = 0;
+                    if (!safeAddU64(static_cast<uint64_t>(sliceOffset), pageFileStart, absolutePageStart) ||
+                        absolutePageStart > static_cast<uint64_t>(INT64_MAX) ||
+                        LiluX8664PageSize - 1 > static_cast<uint64_t>(INT64_MAX) - absolutePageStart)
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Lilu patch page file offset overflow.\n");
                         malformed = true;
                         break;
                     }
@@ -478,11 +533,16 @@ static bool countPatternOccurrences(const char* fromPath,
     if (fromPath == NULL || rangeOffset < 0 || pattern == NULL || patternLength == 0)
         return false;
 
-    if (rangeLength < patternLength)
+    // Lilu 1.2.0 searches with `start < sectionStart + sectionSize -
+    // patchSize`. Therefore no position is examined when size <= patchSize,
+    // and the final section byte can never participate in a searched match.
+    // Scan sectionSize-1 bytes to reproduce exactly the same candidate starts.
+    if (rangeLength <= patternLength)
         return true;
 
+    uint64_t scanLength = rangeLength - 1;
     uint64_t rangeEnd = 0;
-    if (!safeAddU64(static_cast<uint64_t>(rangeOffset), rangeLength, rangeEnd) ||
+    if (!safeAddU64(static_cast<uint64_t>(rangeOffset), scanLength, rangeEnd) ||
         rangeEnd > static_cast<uint64_t>(INT64_MAX))
     {
         IOLog("NightShiftUnlocker::countPatternOccurrences() Error: Scan range overflow.\n");
@@ -521,9 +581,9 @@ static bool countPatternOccurrences(const char* fromPath,
     size_t overlap = 0;
     uint64_t processed = 0;
 
-    while (processed < rangeLength && occurrences < 2)
+    while (processed < scanLength && occurrences < 2)
     {
-        uint64_t bytesRemaining = rangeLength - processed;
+        uint64_t bytesRemaining = scanLength - processed;
         size_t readSize = bytesRemaining < ChunkSize
             ? static_cast<size_t>(bytesRemaining)
             : ChunkSize;
