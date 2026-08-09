@@ -1,0 +1,12 @@
+# Keep source and project files stable across Windows/macOS/Linux checkouts.
+* text=auto eol=lf
+
+# Xcode project/workspace files are text and must also stay LF-normalized.
+*.pbxproj text eol=lf
+*.plist text eol=lf
+*.xcworkspacedata text eol=lf
+*.xcscheme text eol=lf
+*.xcbkptlist text eol=lf
+
+# Static libraries are binary.
+*.a binary
