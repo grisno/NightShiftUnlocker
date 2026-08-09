@@ -1,4 +1,4 @@
-NightShiftUnlocker 2.2.2 maintenance update
+NightShiftUnlocker 2.2.3 maintenance update
 ===========================================
 
 ### Introduction
@@ -11,27 +11,39 @@ Night Shift itself appeared in macOS 10.12.4, but this project declares Apple KP
 
 This is **not** a Mojave-or-newer port and it remains **x86_64 only**.
 
-### Version 2.2.2 maintenance fixes
-- Unifies `CFBundleShortVersionString`, `CFBundleVersion`, `CURRENT_PROJECT_VERSION` and `MODULE_VERSION` at `2.2.2`.
-- Recoverable failures no longer deliberately call `panic()`.
+### Version 2.2.3 maintenance fixes
+- Unifies `CFBundleShortVersionString`, `CFBundleVersion`, `CURRENT_PROJECT_VERSION` and `MODULE_VERSION` at `2.2.3`.
+- Keeps recoverable failures fail-safe instead of deliberately calling `panic()`.
 - Keeps the binary modification disabled until patch generation and validation complete successfully.
 - Uses the local kernel-safe `lmemcpy()` implementation and a `size_t` loop index.
 - Corrects `IOLog()` formatting for `size_t` and 64-bit addresses.
 - Hardens vnode/VFS/allocation error handling.
 - Replaces hard-coded process path lengths with `sizeof(path) - 1`.
-- Resolves the x86_64 slice in thin, classic FAT and—when supported by the SDK—FAT64 Mach-O images.
+- Supports the x86_64 slice in thin and classic FAT Mach-O images. FAT64 is intentionally rejected because the bundled Lilu 1.2.0 path does not support it end-to-end.
 - Resolves the symbol specifically inside `__TEXT,__text` instead of treating a virtual address as a raw file offset.
-- Reads the Mach-O load-command table using the declared `sizeofcmds` rather than relying on a fixed 8 KiB parser window.
+- Requires `__TEXT,__text` to be an `S_REGULAR` file-backed section.
+- Reads the Mach-O load-command table using the declared `sizeofcmds` rather than relying on a fixed parser window.
 - Validates every load-command and section boundary before dereferencing it.
 - Uses overflow-checked 64-bit file-offset arithmetic.
-- Requires the full 32-byte patch signature window to remain inside file-backed `__TEXT,__text`.
+- Requires the complete 32-byte patch signature to stay inside one 4 KiB x86_64 page, matching Lilu 1.2.0's page-oriented patching path.
+- Rejects a signature placed at the exact final legal start of `__text`, because Lilu 1.2.0's strict search loop does not inspect that final position.
 - Verifies that the generated 32-byte signature occurs **exactly once** in `__TEXT,__text` before enabling the Lilu patch.
-- Keeps failures fail-safe: zero or multiple matches disable the patch instead of risking a wrong patch.
+- Keeps failures fail-safe: unsupported layouts, zero matches or multiple matches disable the patch instead of risking a wrong patch.
+
+### Validation included
+Run:
+
+```bash
+python3 tools/source_sanity_check.py
+python3 tests/test_reference_logic.py
+```
+
+The reference-model tests cover overflow, classic FAT offsets, section bounds, `S_REGULAR`, pattern uniqueness, chunk-boundary scanning, Lilu's final-section-position limitation and 4 KiB page crossing.
 
 ### Build
 The repository still requires the original macOS/Xcode KEXT toolchain and the Lilu-era headers/static library already present in the upstream project.
 
-The source in this update has been syntax-checked on Linux against a lightweight compatibility stub with Clang C++14 and strict warnings. That is useful for catching C++ syntax/regression errors, but it is **not a substitute for a real KEXT build with Apple's SDK and the bundled Lilu 1.2.0-era dependencies**.
+A host-side Clang syntax check with compatibility stubs can catch C++ regressions, but it is **not a substitute for a real KEXT build with Apple's SDK and the bundled Lilu 1.2.0-era dependencies**.
 
 Recommended final validation on macOS:
 

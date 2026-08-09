@@ -332,7 +332,7 @@
 				CODE_SIGN_IDENTITY = "";
 				COMBINE_HIDPI_IMAGES = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2.2.2;
+				CURRENT_PROJECT_VERSION = 2.2.3;
 				DEPLOYMENT_POSTPROCESSING = YES;
 				DEVELOPMENT_TEAM = "";
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -353,7 +353,7 @@
 				MODULE_NAME = science.firewolf.NightShiftUnlocker;
 				MODULE_START = NightShiftUnlocker_kern_start;
 				MODULE_STOP = NightShiftUnlocker_kern_stop;
-				MODULE_VERSION = 2.2.2;
+				MODULE_VERSION = 2.2.3;
 				OTHER_LDFLAGS = "-static";
 				PRODUCT_BUNDLE_IDENTIFIER = science.firewolf.NightShiftUnlocker;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -368,7 +368,7 @@
 				CODE_SIGN_IDENTITY = "";
 				COMBINE_HIDPI_IMAGES = YES;
 				COPY_PHASE_STRIP = YES;
-				CURRENT_PROJECT_VERSION = 2.2.2;
+				CURRENT_PROJECT_VERSION = 2.2.3;
 				DEAD_CODE_STRIPPING = YES;
 				DEPLOYMENT_POSTPROCESSING = YES;
 				DEVELOPMENT_TEAM = "";
@@ -389,7 +389,7 @@
 				MODULE_NAME = science.firewolf.NightShiftUnlocker;
 				MODULE_START = NightShiftUnlocker_kern_start;
 				MODULE_STOP = NightShiftUnlocker_kern_stop;
-				MODULE_VERSION = 2.2.2;
+				MODULE_VERSION = 2.2.3;
 				OTHER_LDFLAGS = "-static";
 				PRODUCT_BUNDLE_IDENTIFIER = science.firewolf.NightShiftUnlocker;
 				PRODUCT_NAME = "$(TARGET_NAME)";

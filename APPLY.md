@@ -1,4 +1,4 @@
-# Apply NightShiftUnlocker 2.2.2
+# Apply NightShiftUnlocker 2.2.3
 
 Extract this archive over the root of the existing `grisno/NightShiftUnlocker` repository.
 
