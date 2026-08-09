@@ -139,27 +139,15 @@ static bool findX8664SliceOffset(const char* fromPath, off_t& sliceOffset)
         return true;
     }
 
-    bool swapped = false;
-    bool fat64 = false;
-
-    if (magic == FAT_MAGIC || magic == FAT_CIGAM)
+    if (magic != FAT_MAGIC && magic != FAT_CIGAM)
     {
-        swapped = magic == FAT_CIGAM;
-    }
-#if defined(FAT_MAGIC_64) && defined(FAT_CIGAM_64)
-    else if (magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64)
-    {
-        swapped = magic == FAT_CIGAM_64;
-        fat64 = true;
-    }
-#endif
-    else
-    {
-        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: Unsupported Mach-O magic 0x%08X.\n", magic);
+        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: Unsupported Mach-O magic 0x%08X. Lilu 1.2.0 supports thin x86_64 and classic FAT for this plugin.\n",
+              magic);
         delete [] headerBytes;
         return false;
     }
 
+    bool swapped = magic == FAT_CIGAM;
     uint32_t numArchitectures = swapped ? OSSwapInt32(header->nfat_arch) : header->nfat_arch;
     delete [] headerBytes;
 
@@ -172,52 +160,12 @@ static bool findX8664SliceOffset(const char* fromPath, off_t& sliceOffset)
         return false;
     }
 
-    if (!fat64)
-    {
-        size_t tableSize = static_cast<size_t>(numArchitectures) * sizeof(fat_arch);
-        uint8_t* tableBytes = readBytes(fromPath, sizeof(fat_header), tableSize);
-        if (tableBytes == NULL)
-            return false;
-
-        fat_arch* architectures = reinterpret_cast<fat_arch*>(tableBytes);
-        bool found = false;
-
-        for (uint32_t index = 0; index < numArchitectures; ++index)
-        {
-            cpu_type_t cpu = swapped
-                ? static_cast<cpu_type_t>(OSSwapInt32(static_cast<uint32_t>(architectures[index].cputype)))
-                : architectures[index].cputype;
-
-            if (cpu == CPU_TYPE_X86_64)
-            {
-                uint32_t rawOffset = swapped
-                    ? OSSwapInt32(architectures[index].offset)
-                    : architectures[index].offset;
-
-                sliceOffset = static_cast<off_t>(rawOffset);
-                found = true;
-                break;
-            }
-        }
-
-        delete [] tableBytes;
-
-        if (!found)
-        {
-            IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: No x86_64 FAT slice was found.\n");
-            return false;
-        }
-
-        return true;
-    }
-
-#if defined(FAT_MAGIC_64) && defined(FAT_CIGAM_64)
-    size_t tableSize = static_cast<size_t>(numArchitectures) * sizeof(fat_arch_64);
+    size_t tableSize = static_cast<size_t>(numArchitectures) * sizeof(fat_arch);
     uint8_t* tableBytes = readBytes(fromPath, sizeof(fat_header), tableSize);
     if (tableBytes == NULL)
         return false;
 
-    fat_arch_64* architectures = reinterpret_cast<fat_arch_64*>(tableBytes);
+    fat_arch* architectures = reinterpret_cast<fat_arch*>(tableBytes);
     bool found = false;
 
     for (uint32_t index = 0; index < numArchitectures; ++index)
@@ -228,12 +176,9 @@ static bool findX8664SliceOffset(const char* fromPath, off_t& sliceOffset)
 
         if (cpu == CPU_TYPE_X86_64)
         {
-            uint64_t rawOffset = swapped
-                ? OSSwapInt64(architectures[index].offset)
+            uint32_t rawOffset = swapped
+                ? OSSwapInt32(architectures[index].offset)
                 : architectures[index].offset;
-
-            if (rawOffset > static_cast<uint64_t>(INT64_MAX))
-                break;
 
             sliceOffset = static_cast<off_t>(rawOffset);
             found = true;
@@ -245,14 +190,52 @@ static bool findX8664SliceOffset(const char* fromPath, off_t& sliceOffset)
 
     if (!found)
     {
-        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: No x86_64 FAT64 slice was found.\n");
+        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: No x86_64 FAT slice was found.\n");
         return false;
     }
 
     return true;
-#else
-    return false;
-#endif
+}
+
+// Lilu 1.2.0's x86_64 user patcher operates on 4 KiB pages. ASLR slides are
+// page-aligned, so validating the unslid symbol address preserves its offset
+// within the page used when the process is actually patched.
+static const uint64_t LiluX8664PageSize = 4096;
+
+static bool isPatchWindowSupportedByLilu(mach_vm_address_t vmAddress,
+                                         uint64_t sectionAddress,
+                                         uint64_t sectionSize,
+                                         size_t requiredBytes)
+{
+    if (requiredBytes == 0 || vmAddress < sectionAddress)
+        return false;
+
+    uint64_t delta = static_cast<uint64_t>(vmAddress - sectionAddress);
+    if (delta >= sectionSize)
+        return false;
+
+    uint64_t bytesRemaining = sectionSize - delta;
+    uint64_t required = static_cast<uint64_t>(requiredBytes);
+
+    // Lilu 1.2.0 searches while start < (sectionSize - patchSize), so a patch
+    // beginning at the exact final legal byte position is never examined.
+    // Requiring strictly more bytes than the pattern mirrors that behaviour.
+    if (required >= bytesRemaining)
+        return false;
+
+    uint64_t lastAddress = 0;
+    if (!safeAddU64(static_cast<uint64_t>(vmAddress), required - 1, lastAddress))
+        return false;
+
+    // Lilu applies a patch through a single mapped page. Reject signatures
+    // that would straddle two pages even when the Mach-O section itself is valid.
+    if ((static_cast<uint64_t>(vmAddress) / LiluX8664PageSize) !=
+        (lastAddress / LiluX8664PageSize))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /**
@@ -376,9 +359,9 @@ static bool resolveTextLocation(const char* fromPath,
                         continue;
                     }
 
-                    if ((section->flags & SECTION_TYPE) == S_ZEROFILL)
+                    if ((section->flags & SECTION_TYPE) != S_REGULAR)
                     {
-                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: __TEXT,__text is unexpectedly zero-fill.\n");
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: __TEXT,__text is not an S_REGULAR section.\n");
                         malformed = true;
                         break;
                     }
@@ -387,9 +370,12 @@ static bool resolveTextLocation(const char* fromPath,
                         continue;
 
                     uint64_t delta = static_cast<uint64_t>(vmAddress - section->addr);
-                    if (delta > section->size || requiredBytes > section->size - delta)
+                    if (!isPatchWindowSupportedByLilu(vmAddress,
+                                                      section->addr,
+                                                      section->size,
+                                                      requiredBytes))
                     {
-                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Symbol patch window does not fit in __TEXT,__text.\n");
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Symbol patch window is incompatible with Lilu 1.2.0 section/page search limits.\n");
                         malformed = true;
                         break;
                     }
