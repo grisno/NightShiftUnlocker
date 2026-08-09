@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Reference-model tests for the edge cases enforced by kern_start.cpp.
 
-These tests intentionally do not claim to execute the KEXT. They exercise the
-same boundary/overflow/signature rules with deterministic synthetic data.
+These tests intentionally do not execute the KEXT. They model the same
+boundary, page, overflow and signature rules used by the maintained source.
 """
 
 UINT64_MAX = (1 << 64) - 1
 INT64_MAX = (1 << 63) - 1
+LILU_X86_64_PAGE_SIZE = 4096
+S_REGULAR = 0x0
+S_ZEROFILL = 0x1
 
 
 def safe_add_u64(a, b):
@@ -15,14 +18,40 @@ def safe_add_u64(a, b):
     return a + b
 
 
+def lilu_patch_window_supported(section_addr, section_size, symbol_vm,
+                                required_bytes, page_size=LILU_X86_64_PAGE_SIZE):
+    if required_bytes <= 0 or symbol_vm < section_addr:
+        return False
+
+    delta = symbol_vm - section_addr
+    if delta >= section_size:
+        return False
+
+    remaining = section_size - delta
+
+    # Lilu 1.2.0 uses start < (section_size - patch_size), so the exact final
+    # legal start is not searched.
+    if required_bytes >= remaining:
+        return False
+
+    last_vm = safe_add_u64(symbol_vm, required_bytes - 1)
+    if last_vm is None:
+        return False
+
+    return symbol_vm // page_size == last_vm // page_size
+
+
 def resolve_text_reference(slice_offset, segment_fileoff, segment_filesize,
                            section_addr, section_size, section_offset,
-                           symbol_vm, required_bytes):
-    if symbol_vm < section_addr:
+                           symbol_vm, required_bytes, section_type=S_REGULAR):
+    if section_type != S_REGULAR:
         return None
+
+    if not lilu_patch_window_supported(section_addr, section_size, symbol_vm,
+                                       required_bytes):
+        return None
+
     delta = symbol_vm - section_addr
-    if delta > section_size or required_bytes > section_size - delta:
-        return None
 
     seg_end = safe_add_u64(segment_fileoff, segment_filesize)
     sec_end = safe_add_u64(section_offset, section_size)
@@ -62,9 +91,9 @@ def count_reference(data, pattern, chunk_size=4096):
 
 
 def test_valid_thin():
-    result = resolve_text_reference(0, 0, 0x3000, 0x100000000, 0x2000, 0x1000,
+    result = resolve_text_reference(0, 0, 0x4000, 0x100000000, 0x3000, 0x1000,
                                     0x100000120, 32)
-    assert result == (0x1000, 0x1120, 0x2000)
+    assert result == (0x1000, 0x1120, 0x3000)
 
 
 def test_valid_fat_slice():
@@ -73,9 +102,34 @@ def test_valid_fat_slice():
     assert result == (0x9000, 0x9100, 0x3000)
 
 
+def test_patch_ending_at_page_boundary_is_allowed():
+    # Offset 4064 + 32 bytes ends at 4095, entirely inside one 4 KiB page.
+    assert lilu_patch_window_supported(0x1000, 0x2000, 0x1FE0, 32)
+
+
+def test_patch_crossing_page_boundary_is_rejected():
+    # Offset 4065 + 32 bytes crosses from page 0x1000 to page 0x2000.
+    assert not lilu_patch_window_supported(0x1000, 0x2000, 0x1FE1, 32)
+
+
+def test_lilu_final_section_start_is_rejected():
+    # 32 bytes fit exactly, but Lilu 1.2.0's strict '< end' loop never checks
+    # this last legal start position.
+    assert not lilu_patch_window_supported(0x1000, 0x1000, 0x1FE0, 32)
+
+
+def test_one_byte_before_final_start_is_allowed():
+    assert lilu_patch_window_supported(0x1000, 0x1000, 0x1FDF, 32)
+
+
 def test_patch_window_overrun_rejected():
     assert resolve_text_reference(0, 0, 0x1000, 0x1000, 0x100, 0x100,
                                   0x10F0, 32) is None
+
+
+def test_non_regular_text_section_rejected():
+    assert resolve_text_reference(0, 0, 0x2000, 0x1000, 0x1000, 0x1000,
+                                  0x1100, 32, S_ZEROFILL) is None
 
 
 def test_section_outside_segment_rejected():
@@ -107,7 +161,8 @@ def test_duplicate_pattern_stops_at_two():
 
 
 def main():
-    tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
+    tests = [value for name, value in sorted(globals().items())
+             if name.startswith("test_") and callable(value)]
     for test in tests:
         test()
         print(f"[PASS] {test.__name__}")
