@@ -1,0 +1,38 @@
+NightShiftUnlocker 2.2.2 maintenance validation
+================================================
+
+Validation performed in this environment:
+
+1. Static source/project sanity checks
+   Result: PASS (19/19)
+
+2. Reference-model edge-case tests
+   Result: PASS (8/8)
+   Covered:
+   - thin Mach-O offset mapping
+   - FAT-slice offset mapping
+   - complete patch-window bounds
+   - section/segment file bounds
+   - 64-bit offset overflow rejection
+   - unique signature detection
+   - chunk-boundary signature detection
+   - duplicate signature rejection (>1)
+
+3. Info.plist parsing
+   Result: PASS
+   CFBundleShortVersionString: 2.2.2
+   CFBundleVersion: 2.2.2
+
+4. C++ syntax/regression check
+   Compiler: clang++
+   Language: gnu++14
+   Flags: -Wall -Wextra -Wpedantic -fsyntax-only
+   Result: PASS, zero diagnostics
+
+IMPORTANT LIMITATION
+--------------------
+The C++ check uses lightweight local compatibility stubs for Apple/Lilu types.
+It catches C++ syntax and many source-level regressions, but it is NOT a real
+macOS kernel-extension build. Final release validation still requires a legacy
+macOS/Xcode KEXT SDK/toolchain with the repository's actual Lilu 1.2.0-era
+Headers and Library.
