@@ -14,6 +14,7 @@
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <libkern/OSByteOrder.h>
+#include <stdint.h>
 
 /**
     Read bytes from the given path.
@@ -78,186 +79,516 @@ static void lmemcpy(void* dst, const void* src, size_t length)
     }
 }
 
-/**
-    Translate a Mach-O virtual address into a file offset for the x86_64 slice.
-
-    The old implementation passed the value returned by MachInfo::solveSymbol()
-    directly to FileIO as an on-disk offset. That only works when the relevant
-    segment happens to have matching VM/file offsets. This routine performs the
-    correct segment-relative translation and also accounts for FAT binaries.
-
-    @param fromPath Mach-O path
-    @param vmAddress Symbol virtual address returned without a slide
-    @param fileOffset Resulting absolute file offset
-    @return true on success, false otherwise
- */
-static bool vmAddressToFileOffset(const char* fromPath,
-                                  mach_vm_address_t vmAddress,
-                                  off_t& fileOffset)
+static bool safeAddU64(uint64_t left, uint64_t right, uint64_t& result)
 {
-    fileOffset = 0;
+    if (right > UINT64_MAX - left)
+        return false;
 
-    if (fromPath == NULL || vmAddress == 0)
+    result = left + right;
+    return true;
+}
+
+static bool fixedNameEquals(const char field[16], const char* expected)
+{
+    if (expected == NULL)
+        return false;
+
+    size_t index = 0;
+    for (; index < 16 && expected[index] != '\0'; ++index)
     {
-        IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Invalid arguments.\n");
+        if (field[index] != expected[index])
+            return false;
+    }
+
+    if (expected[index] != '\0')
+        return false;
+
+    for (; index < 16; ++index)
+    {
+        if (field[index] != '\0')
+            return false;
+    }
+
+    return true;
+}
+
+struct TextLocation
+{
+    off_t symbolFileOffset;
+    off_t textFileOffset;
+    uint64_t textFileSize;
+};
+
+/**
+    Locate the x86_64 Mach-O slice. Thin Mach-O files use offset zero.
+ */
+static bool findX8664SliceOffset(const char* fromPath, off_t& sliceOffset)
+{
+    sliceOffset = 0;
+
+    uint8_t* headerBytes = readBytes(fromPath, 0, sizeof(fat_header));
+    if (headerBytes == NULL)
+        return false;
+
+    fat_header* header = reinterpret_cast<fat_header*>(headerBytes);
+    uint32_t magic = header->magic;
+
+    if (magic == MH_MAGIC_64)
+    {
+        delete [] headerBytes;
+        return true;
+    }
+
+    bool swapped = false;
+    bool fat64 = false;
+
+    if (magic == FAT_MAGIC || magic == FAT_CIGAM)
+    {
+        swapped = magic == FAT_CIGAM;
+    }
+#if defined(FAT_MAGIC_64) && defined(FAT_CIGAM_64)
+    else if (magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64)
+    {
+        swapped = magic == FAT_CIGAM_64;
+        fat64 = true;
+    }
+#endif
+    else
+    {
+        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: Unsupported Mach-O magic 0x%08X.\n", magic);
+        delete [] headerBytes;
+        return false;
+    }
+
+    uint32_t numArchitectures = swapped ? OSSwapInt32(header->nfat_arch) : header->nfat_arch;
+    delete [] headerBytes;
+
+    // A universal system binary is expected to contain only a few slices.
+    // Refuse absurd values before performing allocation arithmetic.
+    if (numArchitectures == 0 || numArchitectures > 64)
+    {
+        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: Invalid FAT architecture count %u.\n",
+              numArchitectures);
+        return false;
+    }
+
+    if (!fat64)
+    {
+        size_t tableSize = static_cast<size_t>(numArchitectures) * sizeof(fat_arch);
+        uint8_t* tableBytes = readBytes(fromPath, sizeof(fat_header), tableSize);
+        if (tableBytes == NULL)
+            return false;
+
+        fat_arch* architectures = reinterpret_cast<fat_arch*>(tableBytes);
+        bool found = false;
+
+        for (uint32_t index = 0; index < numArchitectures; ++index)
+        {
+            cpu_type_t cpu = swapped
+                ? static_cast<cpu_type_t>(OSSwapInt32(static_cast<uint32_t>(architectures[index].cputype)))
+                : architectures[index].cputype;
+
+            if (cpu == CPU_TYPE_X86_64)
+            {
+                uint32_t rawOffset = swapped
+                    ? OSSwapInt32(architectures[index].offset)
+                    : architectures[index].offset;
+
+                sliceOffset = static_cast<off_t>(rawOffset);
+                found = true;
+                break;
+            }
+        }
+
+        delete [] tableBytes;
+
+        if (!found)
+        {
+            IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: No x86_64 FAT slice was found.\n");
+            return false;
+        }
+
+        return true;
+    }
+
+#if defined(FAT_MAGIC_64) && defined(FAT_CIGAM_64)
+    size_t tableSize = static_cast<size_t>(numArchitectures) * sizeof(fat_arch_64);
+    uint8_t* tableBytes = readBytes(fromPath, sizeof(fat_header), tableSize);
+    if (tableBytes == NULL)
+        return false;
+
+    fat_arch_64* architectures = reinterpret_cast<fat_arch_64*>(tableBytes);
+    bool found = false;
+
+    for (uint32_t index = 0; index < numArchitectures; ++index)
+    {
+        cpu_type_t cpu = swapped
+            ? static_cast<cpu_type_t>(OSSwapInt32(static_cast<uint32_t>(architectures[index].cputype)))
+            : architectures[index].cputype;
+
+        if (cpu == CPU_TYPE_X86_64)
+        {
+            uint64_t rawOffset = swapped
+                ? OSSwapInt64(architectures[index].offset)
+                : architectures[index].offset;
+
+            if (rawOffset > static_cast<uint64_t>(INT64_MAX))
+                break;
+
+            sliceOffset = static_cast<off_t>(rawOffset);
+            found = true;
+            break;
+        }
+    }
+
+    delete [] tableBytes;
+
+    if (!found)
+    {
+        IOLog("NightShiftUnlocker::findX8664SliceOffset() Error: No x86_64 FAT64 slice was found.\n");
+        return false;
+    }
+
+    return true;
+#else
+    return false;
+#endif
+}
+
+/**
+    Resolve a symbol VM address specifically inside __TEXT,__text and translate
+    it to an absolute file offset. The complete requested byte window must be
+    file-backed by the same section.
+ */
+static bool resolveTextLocation(const char* fromPath,
+                                mach_vm_address_t vmAddress,
+                                size_t requiredBytes,
+                                TextLocation& location)
+{
+    location.symbolFileOffset = 0;
+    location.textFileOffset = 0;
+    location.textFileSize = 0;
+
+    if (fromPath == NULL || vmAddress == 0 || requiredBytes == 0)
+    {
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Invalid arguments.\n");
+        return false;
+    }
+
+    off_t sliceOffset = 0;
+    if (!findX8664SliceOffset(fromPath, sliceOffset))
+        return false;
+
+    uint8_t* headerBytes = readBytes(fromPath, sliceOffset, sizeof(mach_header_64));
+    if (headerBytes == NULL)
+        return false;
+
+    mach_header_64* header = reinterpret_cast<mach_header_64*>(headerBytes);
+    if (header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_X86_64)
+    {
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: The selected slice is not x86_64 MH_MAGIC_64.\n");
+        delete [] headerBytes;
+        return false;
+    }
+
+    uint32_t numCommands = header->ncmds;
+    uint32_t commandsSize32 = header->sizeofcmds;
+    delete [] headerBytes;
+
+    if (numCommands == 0 || commandsSize32 < sizeof(load_command))
+    {
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Invalid Mach-O load-command metadata.\n");
+        return false;
+    }
+
+    // CoreBrightness has a small load-command table. Keep parsing bounded even
+    // if the on-disk image is malformed.
+    static const size_t MaxLoadCommandsSize = 1024 * 1024;
+    size_t commandsSize = static_cast<size_t>(commandsSize32);
+    if (commandsSize > MaxLoadCommandsSize)
+    {
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Load-command table is unreasonably large.\n");
+        return false;
+    }
+
+    uint64_t commandsOffset64 = 0;
+    if (!safeAddU64(static_cast<uint64_t>(sliceOffset), sizeof(mach_header_64), commandsOffset64) ||
+        commandsOffset64 > static_cast<uint64_t>(INT64_MAX))
+    {
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Load-command file offset overflow.\n");
+        return false;
+    }
+
+    uint8_t* commands = readBytes(fromPath, static_cast<off_t>(commandsOffset64), commandsSize);
+    if (commands == NULL)
+        return false;
+
+    uint8_t* commandPointer = commands;
+    size_t remaining = commandsSize;
+    bool success = false;
+    bool malformed = false;
+
+    for (uint32_t index = 0; index < numCommands; ++index)
+    {
+        if (remaining < sizeof(load_command))
+        {
+            malformed = true;
+            break;
+        }
+
+        load_command* command = reinterpret_cast<load_command*>(commandPointer);
+        size_t commandSize = static_cast<size_t>(command->cmdsize);
+
+        if (commandSize < sizeof(load_command) || commandSize > remaining)
+        {
+            malformed = true;
+            break;
+        }
+
+        if (command->cmd == LC_SEGMENT_64)
+        {
+            if (commandSize < sizeof(segment_command_64))
+            {
+                malformed = true;
+                break;
+            }
+
+            segment_command_64* segment = reinterpret_cast<segment_command_64*>(command);
+
+            if (fixedNameEquals(segment->segname, "__TEXT"))
+            {
+                size_t sectionBytesAvailable = commandSize - sizeof(segment_command_64);
+                if (segment->nsects > sectionBytesAvailable / sizeof(section_64))
+                {
+                    malformed = true;
+                    break;
+                }
+
+                section_64* sections = reinterpret_cast<section_64*>(commandPointer + sizeof(segment_command_64));
+
+                for (uint32_t sectionIndex = 0; sectionIndex < segment->nsects; ++sectionIndex)
+                {
+                    section_64* section = &sections[sectionIndex];
+
+                    if (!fixedNameEquals(section->sectname, "__text") ||
+                        !fixedNameEquals(section->segname, "__TEXT"))
+                    {
+                        continue;
+                    }
+
+                    if ((section->flags & SECTION_TYPE) == S_ZEROFILL)
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: __TEXT,__text is unexpectedly zero-fill.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    if (vmAddress < section->addr)
+                        continue;
+
+                    uint64_t delta = static_cast<uint64_t>(vmAddress - section->addr);
+                    if (delta > section->size || requiredBytes > section->size - delta)
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Symbol patch window does not fit in __TEXT,__text.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    uint64_t segmentFileEnd = 0;
+                    if (!safeAddU64(segment->fileoff, segment->filesize, segmentFileEnd))
+                    {
+                        malformed = true;
+                        break;
+                    }
+
+                    uint64_t sectionFileEnd = 0;
+                    if (!safeAddU64(static_cast<uint64_t>(section->offset), section->size, sectionFileEnd))
+                    {
+                        malformed = true;
+                        break;
+                    }
+
+                    if (static_cast<uint64_t>(section->offset) < segment->fileoff ||
+                        sectionFileEnd > segmentFileEnd)
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: __TEXT,__text is outside its file-backed segment.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    uint64_t textOffset64 = 0;
+                    uint64_t symbolOffset64 = 0;
+                    if (!safeAddU64(static_cast<uint64_t>(sliceOffset),
+                                    static_cast<uint64_t>(section->offset),
+                                    textOffset64) ||
+                        !safeAddU64(textOffset64, delta, symbolOffset64) ||
+                        textOffset64 > static_cast<uint64_t>(INT64_MAX) ||
+                        symbolOffset64 > static_cast<uint64_t>(INT64_MAX))
+                    {
+                        IOLog("NightShiftUnlocker::resolveTextLocation() Error: File offset overflow.\n");
+                        malformed = true;
+                        break;
+                    }
+
+                    location.textFileOffset = static_cast<off_t>(textOffset64);
+                    location.textFileSize = section->size;
+                    location.symbolFileOffset = static_cast<off_t>(symbolOffset64);
+                    success = true;
+                    break;
+                }
+            }
+        }
+
+        if (success || malformed)
+            break;
+
+        commandPointer += commandSize;
+        remaining -= commandSize;
+    }
+
+    delete [] commands;
+
+    if (malformed)
+    {
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Malformed Mach-O metadata.\n");
+        return false;
+    }
+
+    if (!success)
+    {
+        IOLog("NightShiftUnlocker::resolveTextLocation() Error: Symbol 0x%llX is not inside file-backed __TEXT,__text.\n",
+              static_cast<unsigned long long>(vmAddress));
+    }
+
+    return success;
+}
+
+static bool bytesEqual(const uint8_t* left, const uint8_t* right, size_t length)
+{
+    for (size_t index = 0; index < length; ++index)
+    {
+        if (left[index] != right[index])
+            return false;
+    }
+
+    return true;
+}
+
+/**
+    Count occurrences of a generated patch signature inside a bounded file
+    range. The scanner keeps patternLength-1 bytes between chunks so matches
+    spanning a chunk boundary are still detected. Scanning stops after the
+    second match because the caller only needs to distinguish 0, 1 and >1.
+ */
+static bool countPatternOccurrences(const char* fromPath,
+                                    off_t rangeOffset,
+                                    uint64_t rangeLength,
+                                    const uint8_t* pattern,
+                                    size_t patternLength,
+                                    size_t& occurrences)
+{
+    occurrences = 0;
+
+    if (fromPath == NULL || rangeOffset < 0 || pattern == NULL || patternLength == 0)
+        return false;
+
+    if (rangeLength < patternLength)
+        return true;
+
+    uint64_t rangeEnd = 0;
+    if (!safeAddU64(static_cast<uint64_t>(rangeOffset), rangeLength, rangeEnd) ||
+        rangeEnd > static_cast<uint64_t>(INT64_MAX))
+    {
+        IOLog("NightShiftUnlocker::countPatternOccurrences() Error: Scan range overflow.\n");
         return false;
     }
 
     vnode_t node = NULL;
     vfs_context_t context = vfs_context_create(NULL);
-
     if (context == NULL)
-    {
-        IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Failed to create a VFS context.\n");
         return false;
-    }
 
     if (vnode_lookup(fromPath, 0, &node, context) != 0)
     {
-        IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Failed to look up the Mach-O file.\n");
         vfs_context_rele(context);
         return false;
     }
 
-    uint8_t* headerBuffer = new uint8_t[MachInfo::HeaderSize];
-    if (headerBuffer == NULL)
+    static const size_t ChunkSize = 4096;
+    if (patternLength - 1 > SIZE_MAX - ChunkSize)
     {
-        IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Failed to allocate the Mach-O header buffer.\n");
         vnode_put(node);
         vfs_context_rele(context);
         return false;
     }
 
-    bool success = false;
-    off_t sliceOffset = 0;
-
-    do
+    size_t bufferSize = ChunkSize + patternLength - 1;
+    uint8_t* buffer = new uint8_t[bufferSize];
+    if (buffer == NULL)
     {
-        if (FileIO::readFileData(headerBuffer, 0, MachInfo::HeaderSize, node, context) != 0)
-        {
-            IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Failed to read the Mach-O header.\n");
-            break;
-        }
-
-        uint32_t magic = *reinterpret_cast<uint32_t*>(headerBuffer);
-
-        if (magic == FAT_MAGIC || magic == FAT_CIGAM)
-        {
-            fat_header* fatHeader = reinterpret_cast<fat_header*>(headerBuffer);
-            uint32_t numArchitectures = magic == FAT_CIGAM
-                ? OSSwapInt32(fatHeader->nfat_arch)
-                : fatHeader->nfat_arch;
-
-            size_t architectureTableSize = sizeof(fat_header) +
-                static_cast<size_t>(numArchitectures) * sizeof(fat_arch);
-
-            if (architectureTableSize > MachInfo::HeaderSize)
-            {
-                IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: FAT architecture table exceeds the header buffer.\n");
-                break;
-            }
-
-            fat_arch* architectures = reinterpret_cast<fat_arch*>(headerBuffer + sizeof(fat_header));
-            bool foundX8664 = false;
-
-            for (uint32_t index = 0; index < numArchitectures; ++index)
-            {
-                cpu_type_t cpu = magic == FAT_CIGAM
-                    ? static_cast<cpu_type_t>(OSSwapInt32(architectures[index].cputype))
-                    : architectures[index].cputype;
-
-                if (cpu == CPU_TYPE_X86_64)
-                {
-                    uint32_t rawOffset = magic == FAT_CIGAM
-                        ? OSSwapInt32(architectures[index].offset)
-                        : architectures[index].offset;
-
-                    sliceOffset = static_cast<off_t>(rawOffset);
-                    foundX8664 = true;
-                    break;
-                }
-            }
-
-            if (!foundX8664)
-            {
-                IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: No x86_64 slice was found.\n");
-                break;
-            }
-
-            if (FileIO::readFileData(headerBuffer, sliceOffset, MachInfo::HeaderSize, node, context) != 0)
-            {
-                IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Failed to read the x86_64 Mach-O header.\n");
-                break;
-            }
-
-            magic = *reinterpret_cast<uint32_t*>(headerBuffer);
-        }
-
-        if (magic != MH_MAGIC_64)
-        {
-            IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Unsupported Mach-O magic 0x%08X.\n", magic);
-            break;
-        }
-
-        mach_header_64* machHeader = reinterpret_cast<mach_header_64*>(headerBuffer);
-        uint8_t* commandPointer = headerBuffer + sizeof(mach_header_64);
-        uint8_t* headerEnd = headerBuffer + MachInfo::HeaderSize;
-
-        for (uint32_t index = 0; index < machHeader->ncmds; ++index)
-        {
-            if (commandPointer + sizeof(load_command) > headerEnd)
-            {
-                IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Load command header is out of bounds.\n");
-                break;
-            }
-
-            load_command* command = reinterpret_cast<load_command*>(commandPointer);
-
-            if (command->cmdsize < sizeof(load_command) || commandPointer + command->cmdsize > headerEnd)
-            {
-                IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: Invalid Mach-O load command size.\n");
-                break;
-            }
-
-            if (command->cmd == LC_SEGMENT_64 && command->cmdsize >= sizeof(segment_command_64))
-            {
-                segment_command_64* segment = reinterpret_cast<segment_command_64*>(command);
-
-                if (vmAddress >= segment->vmaddr)
-                {
-                    uint64_t delta = static_cast<uint64_t>(vmAddress - segment->vmaddr);
-
-                    // Only file-backed bytes can be read from disk.
-                    if (delta < segment->filesize)
-                    {
-                        uint64_t absoluteOffset = static_cast<uint64_t>(sliceOffset) +
-                                                  segment->fileoff + delta;
-
-                        if (absoluteOffset > static_cast<uint64_t>(INT64_MAX))
-                        {
-                            IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: File offset is out of range.\n");
-                            break;
-                        }
-
-                        fileOffset = static_cast<off_t>(absoluteOffset);
-                        success = true;
-                        break;
-                    }
-                }
-            }
-
-            commandPointer += command->cmdsize;
-        }
-
-        if (!success)
-        {
-            IOLog("NightShiftUnlocker::vmAddressToFileOffset() Error: No file-backed segment contains VM address 0x%llX.\n",
-                  static_cast<unsigned long long>(vmAddress));
-        }
+        vnode_put(node);
+        vfs_context_rele(context);
+        return false;
     }
-    while (false);
 
-    delete [] headerBuffer;
+    bool success = true;
+    size_t overlap = 0;
+    uint64_t processed = 0;
+
+    while (processed < rangeLength && occurrences < 2)
+    {
+        uint64_t bytesRemaining = rangeLength - processed;
+        size_t readSize = bytesRemaining < ChunkSize
+            ? static_cast<size_t>(bytesRemaining)
+            : ChunkSize;
+
+        uint64_t readOffset64 = 0;
+        if (!safeAddU64(static_cast<uint64_t>(rangeOffset), processed, readOffset64) ||
+            readOffset64 > static_cast<uint64_t>(INT64_MAX))
+        {
+            success = false;
+            break;
+        }
+
+        if (FileIO::readFileData(buffer + overlap,
+                                 static_cast<off_t>(readOffset64),
+                                 readSize,
+                                 node,
+                                 context) != 0)
+        {
+            success = false;
+            break;
+        }
+
+        size_t combinedSize = overlap + readSize;
+        if (combinedSize >= patternLength)
+        {
+            size_t lastStart = combinedSize - patternLength;
+            for (size_t start = 0; start <= lastStart; ++start)
+            {
+                if (bytesEqual(buffer + start, pattern, patternLength))
+                {
+                    ++occurrences;
+                    if (occurrences >= 2)
+                        break;
+                }
+            }
+        }
+
+        if (occurrences >= 2)
+            break;
+
+        overlap = patternLength > 1 ? patternLength - 1 : 0;
+        if (overlap > combinedSize)
+            overlap = combinedSize;
+
+        if (overlap != 0)
+            lmemcpy(buffer, buffer + combinedSize - overlap, overlap);
+
+        processed += readSize;
+    }
+
+    delete [] buffer;
     vnode_put(node);
     vfs_context_rele(context);
 
@@ -382,20 +713,20 @@ static void generatePatches(void* unused, KernelPatcher &patcher)
     IOLog("NightShiftUnlocker::generatePatches() Found symbol @ 0x%llX.\n",
           static_cast<unsigned long long>(address));
 
-    off_t fileOffset = 0;
-    if (!vmAddressToFileOffset(CoreBrightnessBinaryAA, address, fileOffset))
+    TextLocation location = {};
+    if (!resolveTextLocation(CoreBrightnessBinaryAA, address, numBytesBufferAA, location))
     {
-        IOLog("NightShiftUnlocker::generatePatches() Error: Failed to translate the symbol address to a file offset; patch disabled.\n");
+        IOLog("NightShiftUnlocker::generatePatches() Error: Failed to resolve __TEXT,__text location; patch disabled.\n");
         info->deinit();
         MachInfo::deleter(info);
         return;
     }
 
     IOLog("NightShiftUnlocker::generatePatches() Symbol file offset: 0x%llX.\n",
-          static_cast<unsigned long long>(fileOffset));
+          static_cast<unsigned long long>(location.symbolFileOffset));
 
     size_t length = numBytesBufferAA;
-    uint8_t* buffer = readBytes(CoreBrightnessBinaryAA, fileOffset, length);
+    uint8_t* buffer = readBytes(CoreBrightnessBinaryAA, location.symbolFileOffset, length);
 
     if (buffer == NULL)
     {
@@ -413,11 +744,34 @@ static void generatePatches(void* unused, KernelPatcher &patcher)
 
     delete [] buffer;
 
+    size_t occurrences = 0;
+    if (!countPatternOccurrences(CoreBrightnessBinaryAA,
+                                 location.textFileOffset,
+                                 location.textFileSize,
+                                 findBytesAA,
+                                 numBytesBufferAA,
+                                 occurrences))
+    {
+        IOLog("NightShiftUnlocker::generatePatches() Error: Failed to validate the generated signature; patch disabled.\n");
+        info->deinit();
+        MachInfo::deleter(info);
+        return;
+    }
+
+    if (occurrences != 1)
+    {
+        IOLog("NightShiftUnlocker::generatePatches() Error: Signature occurs %zu times in __TEXT,__text; patch disabled.\n",
+              occurrences);
+        info->deinit();
+        MachInfo::deleter(info);
+        return;
+    }
+
     // Enable the single binary modification only after a complete patch was
-    // generated. No recoverable failure above can cause a kernel panic.
+    // generated and its 32-byte signature was proven unique in __TEXT,__text.
     modAA.count = numModsAA;
 
-    IOLog("NightShiftUnlocker::generatePatches() Binary patch generated and enabled.\n");
+    IOLog("NightShiftUnlocker::generatePatches() Binary patch generated, validated and enabled.\n");
 
     info->deinit();
     MachInfo::deleter(info);
