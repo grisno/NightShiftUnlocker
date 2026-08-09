@@ -1,50 +1,80 @@
-NightShiftUnlocker 2.2.3 maintenance validation
+NightShiftUnlocker 2.2.4 maintenance validation
 ================================================
 
 Validation performed in this environment:
 
 1. Static source/project sanity checks
-   Result: PASS (22/22)
+   Result: PASS (30/30)
+   Includes:
+   - version/KPI/Lilu metadata consistency
+   - no deliberate panic() calls
+   - no raw memcpy() calls
+   - __TEXT,__text + S_REGULAR enforcement
+   - VM and file segment/section bounds
+   - VM/file relative-offset coherence
+   - Lilu MachInfo::HeaderSize ceiling
+   - exact Lilu searchable-range modelling
+   - 4 KiB signature-page boundary validation
+   - complete 4 KiB Lilu page backing validation
+   - FAT_CIGAM-only classic FAT handling
+   - fail-safe BinaryModInfo count handling
 
 2. Reference-model edge-case tests
-   Result: PASS (13/13)
+   Result: PASS (20/20)
    Covered:
-   - thin Mach-O offset mapping
-   - classic FAT x86_64 slice offset mapping
+   - thin x86_64 Mach-O
+   - FAT_CIGAM x86_64 path accepted
+   - FAT_MAGIC path rejected
    - complete patch-window bounds
    - file-backed section/segment bounds
-   - S_REGULAR section enforcement
+   - VM section/segment bounds
+   - VM/file mapping coherence
+   - S_REGULAR enforcement
    - 64-bit offset overflow rejection
    - unique signature detection
    - chunk-boundary signature detection
    - duplicate signature rejection (>1)
+   - final Lilu-invisible duplicate ignored
+   - signature only at final Lilu-invisible position ignored
    - 4 KiB page-boundary success at offset 4064
    - page-crossing rejection at offset 4065
    - Lilu 1.2.0 final-section-start rejection
-   - valid start one byte before Lilu's final unsupported position
+   - valid start one byte before that position
+   - complete Lilu page must be file-backed
+   - page may begin before __text when still backed by __TEXT
 
 3. Info.plist parsing
    Result: PASS
-   CFBundleShortVersionString: 2.2.3
-   CFBundleVersion: 2.2.3
+   CFBundleShortVersionString: 2.2.4
+   CFBundleVersion: 2.2.4
 
-4. C++ syntax/regression check
+4. Reproducible C++ syntax/regression check
+   Tool: tools/compile_sanity.sh
    Compiler: clang++
    Language: C++14
    Flags: -Wall -Wextra -Wpedantic -Werror -fsyntax-only
    Result: PASS, zero diagnostics
+   Compatibility stubs: included under tools/compile_stubs/
 
-5. Packaging consistency
+5. Python validation tools
    Result: PASS
-   - source/project metadata use 2.2.3
-   - FAT64 code removed
-   - classic FAT support retained
-   - no stale generated Python bytecode included
+   - source_sanity_check.py compiles with py_compile
+   - test_reference_logic.py compiles with py_compile
+   - generated __pycache__ is removed from the package
+
+6. Packaging consistency
+   Result: PASS
+   - source/project metadata use 2.2.4
+   - FAT64 code is absent
+   - FAT_MAGIC is not accepted by parser logic
+   - FAT_CIGAM is the only classic FAT path
+   - no generated Python bytecode is packaged
 
 IMPORTANT LIMITATION
 --------------------
-The C++ check uses lightweight local compatibility stubs for Apple/Lilu types.
-It catches C++ syntax and many source-level regressions, but it is NOT a real
+The C++ check uses lightweight compatibility stubs for Apple/Lilu types. It
+catches C++ syntax and many source-level regressions, but it is NOT a real
 macOS kernel-extension build. Final release validation still requires a legacy
 macOS/Xcode KEXT SDK/toolchain with the repository's actual Lilu 1.2.0-era
-Headers and Library, followed by runtime testing on the supported OS range.
+Headers and Library, followed by runtime testing on Sierra 10.12.5+ and High
+Sierra 10.13.x.

@@ -1,4 +1,4 @@
-NightShiftUnlocker 2.2.3 maintenance update
+NightShiftUnlocker 2.2.4 maintenance update
 ===========================================
 
 ### Introduction
@@ -11,24 +11,27 @@ Night Shift itself appeared in macOS 10.12.4, but this project declares Apple KP
 
 This is **not** a Mojave-or-newer port and it remains **x86_64 only**.
 
-### Version 2.2.3 maintenance fixes
-- Unifies `CFBundleShortVersionString`, `CFBundleVersion`, `CURRENT_PROJECT_VERSION` and `MODULE_VERSION` at `2.2.3`.
+### Version 2.2.4 maintenance fixes
+- Unifies `CFBundleShortVersionString`, `CFBundleVersion`, `CURRENT_PROJECT_VERSION` and `MODULE_VERSION` at `2.2.4`.
 - Keeps recoverable failures fail-safe instead of deliberately calling `panic()`.
 - Keeps the binary modification disabled until patch generation and validation complete successfully.
 - Uses the local kernel-safe `lmemcpy()` implementation and a `size_t` loop index.
 - Corrects `IOLog()` formatting for `size_t` and 64-bit addresses.
 - Hardens vnode/VFS/allocation error handling.
 - Replaces hard-coded process path lengths with `sizeof(path) - 1`.
-- Supports the x86_64 slice in thin and classic FAT Mach-O images. FAT64 is intentionally rejected because the bundled Lilu 1.2.0 path does not support it end-to-end.
+- Supports thin x86_64 Mach-O and the classic `FAT_CIGAM` universal-binary path that Lilu 1.2.0's `UserPatcher::findSectionBounds()` can actually consume end-to-end. `FAT_MAGIC` and FAT64 are intentionally rejected.
 - Resolves the symbol specifically inside `__TEXT,__text` instead of treating a virtual address as a raw file offset.
 - Requires `__TEXT,__text` to be an `S_REGULAR` file-backed section.
-- Reads the Mach-O load-command table using the declared `sizeofcmds` rather than relying on a fixed parser window.
-- Validates every load-command and section boundary before dereferencing it.
+- Validates both VM bounds and file bounds of `__TEXT,__text` against its `__TEXT` segment.
+- Requires the section's VM-relative offset to match its file-relative offset so Lilu's VM-derived patch location and this plugin's file-derived signature refer to the same bytes.
+- Mirrors Lilu 1.2.0's own `MachInfo::HeaderSize` ceiling when parsing load commands; this avoids claiming support beyond what symbol resolution can handle.
+- Validates every load command and section boundary before dereferencing it.
 - Uses overflow-checked 64-bit file-offset arithmetic.
-- Requires the complete 32-byte patch signature to stay inside one 4 KiB x86_64 page, matching Lilu 1.2.0's page-oriented patching path.
-- Rejects a signature placed at the exact final legal start of `__text`, because Lilu 1.2.0's strict search loop does not inspect that final position.
-- Verifies that the generated 32-byte signature occurs **exactly once** in `__TEXT,__text` before enabling the Lilu patch.
-- Keeps failures fail-safe: unsupported layouts, zero matches or multiple matches disable the patch instead of risking a wrong patch.
+- Requires the complete 32-byte patch signature to stay inside one 4 KiB x86_64 page.
+- Validates the **entire 4 KiB page** that Lilu 1.2.0 snapshots from `sectionptr + pageOff`, including pages that begin before `__text`, and requires that page to be fully backed by `__TEXT`.
+- Mirrors Lilu 1.2.0's strict `start < end` search range when checking signature uniqueness, so an otherwise duplicate signature at the final unsearched section position is ignored exactly as Lilu ignores it.
+- Verifies that the generated 32-byte signature occurs **exactly once in the range Lilu will actually search** before enabling the patch.
+- Keeps failures fail-safe: unsupported layouts, zero matches or multiple searchable matches disable the patch instead of risking a wrong patch.
 
 ### Validation included
 Run:
@@ -36,14 +39,15 @@ Run:
 ```bash
 python3 tools/source_sanity_check.py
 python3 tests/test_reference_logic.py
+bash tools/compile_sanity.sh
 ```
 
-The reference-model tests cover overflow, classic FAT offsets, section bounds, `S_REGULAR`, pattern uniqueness, chunk-boundary scanning, Lilu's final-section-position limitation and 4 KiB page crossing.
+The reference-model tests cover overflow, thin/FAT_CIGAM handling, VM/file mapping coherence, section bounds, `S_REGULAR`, signature uniqueness, chunk-boundary scanning, Lilu's final-section-position limitation, 4 KiB signature page crossing, and complete Lilu page backing.
 
 ### Build
 The repository still requires the original macOS/Xcode KEXT toolchain and the Lilu-era headers/static library already present in the upstream project.
 
-A host-side Clang syntax check with compatibility stubs can catch C++ regressions, but it is **not a substitute for a real KEXT build with Apple's SDK and the bundled Lilu 1.2.0-era dependencies**.
+`tools/compile_sanity.sh` uses lightweight compatibility stubs included in this maintenance overlay to make the host-side Clang C++14 syntax/regression check reproducible. It is **not a substitute for a real KEXT build with Apple's SDK and the bundled Lilu 1.2.0-era dependencies**.
 
 Recommended final validation on macOS:
 

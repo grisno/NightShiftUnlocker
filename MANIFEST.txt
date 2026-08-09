@@ -1,15 +1,22 @@
-NightShiftUnlocker-v2.2.3-overlay/
-  APPLY.md
-  CHANGELOG-MAINTENANCE.md
-  MANIFEST.txt
-  README.md
-  VALIDATION.txt
-  NightShiftUnlocker/
-    Info.plist
-    kern_start.cpp
-  NightShiftUnlocker.xcodeproj/
-    project.pbxproj
-  tests/
-    test_reference_logic.py
-  tools/
-    source_sanity_check.py
+NightShiftUnlocker v2.2.4 overlay manifest
+========================================
+
+026aa6bdb1e8a1d04f404b7dff29d67248d7eb36ceb8fb59743a06ea712d7225  APPLY.md
+2df6a681af6ebf50cfcdeac1dd4167a2d1d883dc70e9ae5bc2539e0d2a8f708e  CHANGELOG-MAINTENANCE.md
+f6a4f05a9f609a48621bdfb356583d1586d71ed99cbc42d3909f2f00e9c0dbf6  NightShiftUnlocker/Info.plist
+f358e37299f4264a7feb144d08e5f29142a86b37a335eb48c51f8b95d01f2e4e  NightShiftUnlocker/kern_start.cpp
+abf2e6703197a2938eaec2e2159ee3750a3c856df01ed811a872cb7c4418b14d  NightShiftUnlocker.xcodeproj/project.pbxproj
+48dbd639d1b8b50443fb63b574d7aba308ac7df9b4a079547d0dd674a4f3ffc7  README.md
+a08a7b25741e2ebf14f54269d2f4136ca52ed1aefe88962421ab656bc5f3b1a1  VALIDATION.txt
+d69530a0ba021a8aa278a6546fabdb16eb8644e11a250c3fdf269e481eefc08d  tests/test_reference_logic.py
+8a82b07ced6b047c3e4ef52badf31445cda005fca51d5709437ef5a7c2115434  tools/compile_sanity.sh
+65db0dba7c3069ec94c053c63b68cf9cca6d20bb3c918f4af6705d6d2abde4ba  tools/compile_stubs/Headers/kern_api.hpp
+59a358aa7afe83f1f948d183fe90689c08607a37098a09876e995d22d9b8f06d  tools/compile_stubs/Headers/kern_file.hpp
+65db0dba7c3069ec94c053c63b68cf9cca6d20bb3c918f4af6705d6d2abde4ba  tools/compile_stubs/Headers/kern_mach.hpp
+65db0dba7c3069ec94c053c63b68cf9cca6d20bb3c918f4af6705d6d2abde4ba  tools/compile_stubs/Headers/plugin_start.hpp
+9e93e96117bb6bd7e5b154bdf8d997d4a54c2e7aa0097b0c2e2b47d2c58a483c  tools/compile_stubs/common.hpp
+2e11c821f79e8beb73a7a388f19aae268d6adad20127692efa887ad2c05deb58  tools/compile_stubs/libkern/OSByteOrder.h
+fbaafd2a83896b25ea6bea84800f4df17ad94f6e1fda11c339f6f036a29ebba7  tools/compile_stubs/mach-o/fat.h
+67a11f7cefa30c6a14d37369f97da4612a6ab0f20cc177cd5e73f2f9d33b22b2  tools/compile_stubs/mach-o/loader.h
+65db0dba7c3069ec94c053c63b68cf9cca6d20bb3c918f4af6705d6d2abde4ba  tools/compile_stubs/sys/vnode.h
+1a847ae5815d508dc829cd381b9db70135df6a8e166ef5142a1aebe026cca37c  tools/source_sanity_check.py
